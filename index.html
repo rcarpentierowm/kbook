@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Kristin's Book">
+<title>Kristin's Book</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+    background: #f6f2ea;
+    color: #222;
+    font-size: 20px;
+    line-height: 1.4;
+    -webkit-text-size-adjust: 100%;
+  }
+  .wrap { max-width: 700px; margin: 0 auto; padding: 14px 16px 40px; }
+  .top {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 20px; margin-bottom: 10px; color: #555;
+  }
+  .saved-badge { color: #2e7d32; font-weight: 600; }
+  .photo-box {
+    background: #fff; border-radius: 14px; padding: 8px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.08);
+    min-height: 240px; display: flex; align-items: center; justify-content: center;
+  }
+  .photo-box img { max-width: 100%; max-height: 55vh; border-radius: 8px; display: block; }
+  .loading-text { color: #777; font-size: 20px; text-align: center; padding: 40px 0; }
+  label { display: block; font-weight: 600; margin: 18px 0 6px; font-size: 21px; }
+  .hint { font-weight: 400; color: #666; font-size: 17px; }
+  input[type=text], textarea {
+    width: 100%; font-size: 22px; padding: 12px 14px;
+    border: 2px solid #c9c1b3; border-radius: 12px; background: #fff;
+    font-family: inherit; color: #222;
+  }
+  input[type=text]:focus, textarea:focus { outline: none; border-color: #6a5acd; }
+  textarea { min-height: 150px; resize: vertical; }
+  .year-input { max-width: 220px; }
+  button {
+    font-family: inherit; font-size: 22px; font-weight: 600;
+    border: none; border-radius: 14px; padding: 16px 18px;
+    cursor: pointer; -webkit-tap-highlight-color: transparent;
+  }
+  button:disabled { opacity: .45; }
+  .rec-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .btn-rec { background: #fff; color: #b3261e; border: 2px solid #b3261e; flex: 1 1 auto; }
+  .btn-rec.recording { background: #b3261e; color: #fff; }
+  .btn-play { background: #fff; color: #333; border: 2px solid #999; flex: 1 1 auto; }
+  .rec-status { width: 100%; font-size: 18px; color: #555; margin-top: 6px; }
+  .nav { display: flex; gap: 12px; margin-top: 26px; }
+  .btn-back { background: #e4ddd0; color: #333; flex: 1; }
+  .btn-next { background: #4a3fa8; color: #fff; flex: 2; }
+  .message {
+    background: #fff3cd; border: 2px solid #e0c060; border-radius: 12px;
+    padding: 14px; margin-top: 16px; font-size: 19px; display: none;
+  }
+  .message.error { background: #fde8e8; border-color: #d88; }
+  .done { text-align: center; padding: 50px 10px; }
+  .done h1 { font-size: 30px; margin-bottom: 10px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div id="loadingScreen" class="loading-text">Loading Kristin's photos…</div>
+
+  <div id="mainScreen" class="hidden">
+    <div class="top">
+      <span id="counter">Photo 1 of 1</span>
+      <span id="savedBadge" class="saved-badge hidden">✓ Saved</span>
+    </div>
+
+    <div class="photo-box" id="photoBox">
+      <div class="loading-text" id="photoLoading">Loading photo…</div>
+      <img id="photo" class="hidden" alt="Photo of Kristin">
+    </div>
+
+    <label for="year">About what year? <span class="hint">(a guess is fine)</span></label>
+    <input type="text" id="year" class="year-input" placeholder="e.g. 1992" autocomplete="off">
+
+    <label for="caption">What's happening in this photo?</label>
+    <textarea id="caption"
+      placeholder="Tap here, then tap the microphone on the keyboard to talk."></textarea>
+
+    <label>Tell the story out loud <span class="hint">(optional)</span></label>
+    <div class="rec-row">
+      <button id="recBtn" class="btn-rec" type="button">🎤 Record</button>
+      <button id="playBtn" class="btn-play hidden" type="button">▶ Listen</button>
+      <div id="recStatus" class="rec-status"></div>
+    </div>
+    <audio id="player" class="hidden" playsinline></audio>
+
+    <div id="message" class="message"></div>
+
+    <div class="nav">
+      <button id="backBtn" class="btn-back" type="button">◀ Back</button>
+      <button id="nextBtn" class="btn-next" type="button">Save &amp; Next ▶</button>
+    </div>
+  </div>
+
+  <div id="doneScreen" class="done hidden">
+    <h1>All done! 💛</h1>
+    <p>Every photo has been looked at. Thank you.</p>
+    <p>You can go back and change anything.</p>
+    <button class="btn-back" type="button" onclick="goTo(photos.length - 1)">◀ Go back</button>
+  </div>
+
+</div>
+
+<script>
+  // ---------- state ----------
+  var photos = [];
+  var index = 0;
+  var imageCache = {};          // id -> data URL
+  var original = { caption: '', year: '' };
+  var newAudio = null;          // { blob, mimeType, url } recorded this visit
+  var recorder = null, recChunks = [], recStream = null, recTimer = null, recStart = 0;
+  var busy = false;
+
+  // ---------- server calls ----------
+  // Address of the Google Apps Script web app (the "/exec" link)
+  var API_URL = 'https://script.google.com/macros/s/AKfycbwfbM0hWphbrDZHTw6MfAVfAFTtqvFaFsyWRKf7iN1Llmaj2wtFNI-PzN2SMJxpCkgEpw/exec';
+
+  function call(fn) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ fn: fn, args: args })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      if (!j.ok) throw new Error(j.error || 'Request failed');
+      return j.data;
+    });
+  }
+
+  function $(id) { return document.getElementById(id); }
+
+  function showMessage(text, isError) {
+    var m = $('message');
+    m.textContent = text;
+    m.className = 'message' + (isError ? ' error' : '');
+    m.style.display = text ? 'block' : 'none';
+  }
+
+  // ---------- start ----------
+  call('getPhotoList').then(function (list) {
+    photos = list;
+    $('loadingScreen').classList.add('hidden');
+    if (!photos.length) {
+      $('loadingScreen').textContent = 'No photos yet. Check back soon!';
+      $('loadingScreen').classList.remove('hidden');
+      return;
+    }
+    $('mainScreen').classList.remove('hidden');
+    var firstEmpty = photos.findIndex(function (p) { return !p.caption && !p.hasAudio; });
+    goTo(firstEmpty >= 0 ? firstEmpty : 0);
+  }).catch(function (err) {
+    $('loadingScreen').innerHTML = 'Sorry, the photos could not load. Please try again in a minute.' +
+      '<div style="font-size:14px;color:#999;margin-top:12px">' + String(err && err.message || err) + '</div>';
+    console.error(err);
+  });
+
+  // ---------- navigation ----------
+  function goTo(i) {
+    stopRecordingIfActive();
+    stopPlayback();
+    if (i >= photos.length) {
+      $('mainScreen').classList.add('hidden');
+      $('doneScreen').classList.remove('hidden');
+      return;
+    }
+    $('doneScreen').classList.add('hidden');
+    $('mainScreen').classList.remove('hidden');
+
+    index = Math.max(0, i);
+    var p = photos[index];
+    original = { caption: p.caption || '', year: String(p.year || '') };
+    newAudio = null;
+
+    $('counter').textContent = 'Photo ' + (index + 1) + ' of ' + photos.length;
+    $('caption').value = original.caption;
+    $('year').value = original.year;
+    $('savedBadge').classList.toggle('hidden', !(p.caption || p.hasAudio));
+    $('backBtn').disabled = index === 0;
+    $('nextBtn').textContent = index === photos.length - 1 ? 'Save & Finish ✓' : 'Save & Next ▶';
+    showMessage('');
+    updateRecordingUi();
+    loadImage(p.id, true);
+    if (photos[index + 1]) loadImage(photos[index + 1].id, false); // preload next
+    window.scrollTo(0, 0);
+  }
+
+  function loadImage(id, show) {
+    if (show) {
+      $('photo').classList.add('hidden');
+      $('photoLoading').classList.remove('hidden');
+      $('photoLoading').textContent = 'Loading photo…';
+    }
+    if (imageCache[id]) {
+      if (show) displayImage(id);
+      return;
+    }
+    call('getPhotoImage', id).then(function (dataUrl) {
+      imageCache[id] = dataUrl;
+      if (show && photos[index] && photos[index].id === id) displayImage(id);
+    }).catch(function () {
+      if (show) $('photoLoading').textContent = 'This photo would not load. Tap "Save & Next" to skip it.';
+    });
+  }
+
+  function displayImage(id) {
+    $('photo').src = imageCache[id];
+    $('photo').classList.remove('hidden');
+    $('photoLoading').classList.add('hidden');
+  }
+
+  function isDirty() {
+    return $('caption').value.trim() !== original.caption.trim() ||
+           $('year').value.trim() !== original.year.trim() ||
+           !!newAudio;
+  }
+
+  function saveThen(nextIndex) {
+    if (busy) return;
+    stopRecordingIfActive();
+    if (!isDirty()) { goTo(nextIndex); return; }
+
+    busy = true;
+    $('nextBtn').disabled = true;
+    $('backBtn').disabled = true;
+    showMessage('Saving…');
+
+    var p = photos[index];
+    var caption = $('caption').value;
+    var year = $('year').value;
+
+    var audioPromise = newAudio ? blobToBase64(newAudio.blob) : Promise.resolve(null);
+    audioPromise.then(function (b64) {
+      var audio = b64 ? { base64: b64, mimeType: newAudio.mimeType } : null;
+      return call('saveCaption', p.id, caption, year, audio);
+    }).then(function (res) {
+      p.caption = caption.trim();
+      p.year = year.trim();
+      p.hasAudio = res.hasAudio;
+      busy = false;
+      $('nextBtn').disabled = false;
+      goTo(nextIndex);
+    }).catch(function (err) {
+      busy = false;
+      $('nextBtn').disabled = false;
+      $('backBtn').disabled = index === 0;
+      showMessage('That did not save. Please check the internet and tap the button again.', true);
+      console.error(err);
+    });
+  }
+
+  $('nextBtn').addEventListener('click', function () { saveThen(index + 1); });
+  $('backBtn').addEventListener('click', function () { saveThen(index - 1); });
+
+  // ---------- voice recording ----------
+  function pickMimeType() {
+    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+    var types = ['audio/mp4', 'audio/aac', 'audio/webm;codecs=opus', 'audio/webm'];
+    for (var i = 0; i < types.length; i++) {
+      if (MediaRecorder.isTypeSupported(types[i])) return types[i];
+    }
+    return '';
+  }
+
+  $('recBtn').addEventListener('click', function () {
+    if (recorder && recorder.state === 'recording') {
+      recorder.stop();
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+      $('recStatus').textContent = 'Recording isn\'t available on this phone. Typing or talking into the box above still works.';
+      return;
+    }
+    stopPlayback();
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      recStream = stream;
+      recChunks = [];
+      var mime = pickMimeType();
+      recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      recorder.ondataavailable = function (e) { if (e.data && e.data.size) recChunks.push(e.data); };
+      recorder.onstop = function () {
+        clearInterval(recTimer);
+        if (recStream) recStream.getTracks().forEach(function (t) { t.stop(); });
+        recStream = null;
+        var type = recorder.mimeType || mime || 'audio/mp4';
+        var blob = new Blob(recChunks, { type: type });
+        if (blob.size > 0) {
+          if (newAudio && newAudio.url) URL.revokeObjectURL(newAudio.url);
+          newAudio = { blob: blob, mimeType: type.split(';')[0], url: URL.createObjectURL(blob) };
+        }
+        recorder = null;
+        updateRecordingUi();
+      };
+      recorder.start();
+      recStart = Date.now();
+      updateRecordingUi();
+      recTimer = setInterval(updateRecordingUi, 500);
+    }).catch(function (err) {
+      console.error(err);
+      $('recStatus').textContent = 'The microphone is turned off for this app. Typing or talking into the box above still works.';
+    });
+  });
+
+  function stopRecordingIfActive() {
+    if (recorder && recorder.state === 'recording') recorder.stop();
+  }
+
+  function updateRecordingUi() {
+    var p = photos[index] || {};
+    var rec = $('recBtn'), play = $('playBtn'), status = $('recStatus');
+    if (recorder && recorder.state === 'recording') {
+      var secs = Math.floor((Date.now() - recStart) / 1000);
+      rec.textContent = '⏹ Stop';
+      rec.classList.add('recording');
+      play.classList.add('hidden');
+      status.textContent = 'Recording… ' + Math.floor(secs / 60) + ':' + ('0' + (secs % 60)).slice(-2);
+      return;
+    }
+    rec.classList.remove('recording');
+    if (newAudio) {
+      rec.textContent = '🎤 Record again';
+      play.classList.remove('hidden');
+      status.textContent = 'Recorded. It will be saved when you tap "Save".';
+    } else if (p.hasAudio) {
+      rec.textContent = '🎤 Record again';
+      play.classList.remove('hidden');
+      status.textContent = 'A recording is already saved for this photo.';
+    } else {
+      rec.textContent = '🎤 Record';
+      play.classList.add('hidden');
+      status.textContent = '';
+    }
+  }
+
+  $('playBtn').addEventListener('click', function () {
+    var player = $('player');
+    if (!player.paused) { stopPlayback(); return; }
+    var p = photos[index];
+    if (newAudio) { startPlayback(newAudio.url); return; }
+    $('playBtn').textContent = 'Loading…';
+    call('getRecording', p.id).then(function (dataUrl) {
+      if (dataUrl) startPlayback(dataUrl);
+      else $('playBtn').textContent = '▶ Listen';
+    }).catch(function () { $('playBtn').textContent = '▶ Listen'; });
+  });
+
+  function startPlayback(src) {
+    var player = $('player');
+    player.src = src;
+    player.onended = stopPlayback;
+    player.play();
+    $('playBtn').textContent = '⏸ Stop listening';
+  }
+
+  function stopPlayback() {
+    var player = $('player');
+    if (!player.paused) player.pause();
+    $('playBtn').textContent = '▶ Listen';
+  }
+
+  function blobToBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(String(r.result).split(',')[1]); };
+      r.onerror = reject;
+      r.readAsDataURL(blob);
+    });
+  }
+</script>
+</body>
+</html>
