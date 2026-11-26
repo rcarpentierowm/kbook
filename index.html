@@ -51,6 +51,10 @@
   .btn-rec { background: #fff; color: #b3261e; border: 2px solid #b3261e; flex: 1 1 auto; }
   .btn-rec.recording { background: #b3261e; color: #fff; }
   .btn-play { background: #fff; color: #333; border: 2px solid #999; flex: 1 1 auto; }
+  .listen-row { width: 100%; display: flex; flex-wrap: wrap; gap: 8px; }
+  .listen-row:empty { display: none; }
+  .listen-row .btn-play { flex: 0 0 auto; font-size: 19px; padding: 12px 14px; }
+  .listen-row .btn-play.playing { background: #333; color: #fff; border-color: #333; }
   .rec-status { width: 100%; font-size: 18px; color: #555; margin-top: 6px; }
   .nav { display: flex; gap: 12px; margin-top: 26px; }
   .btn-back { background: #e4ddd0; color: #333; flex: 1; }
@@ -91,7 +95,7 @@
     <label>Tell the story out loud <span class="hint">(optional)</span></label>
     <div class="rec-row">
       <button id="recBtn" class="btn-rec" type="button">🎤 Record</button>
-      <button id="playBtn" class="btn-play hidden" type="button">▶ Listen</button>
+      <div id="listenRow" class="listen-row"></div>
       <div id="recStatus" class="rec-status"></div>
     </div>
     <audio id="player" class="hidden" playsinline></audio>
@@ -119,7 +123,8 @@
   var index = 0;
   var imageCache = {};          // id -> data URL
   var original = { caption: '', year: '' };
-  var newAudio = null;          // { blob, mimeType, url } recorded this visit
+  var pending = [];             // [{ blob, mimeType, url }] recorded this visit, not saved yet
+  var playingKey = null;        // which Listen button is playing
   var recorder = null, recChunks = [], recStream = null, recTimer = null, recStart = 0;
   var busy = false;
 
@@ -184,7 +189,8 @@
     index = Math.max(0, i);
     var p = photos[index];
     original = { caption: p.caption || '', year: String(p.year || '') };
-    newAudio = null;
+    pending.forEach(function (a) { URL.revokeObjectURL(a.url); });
+    pending = [];
 
     $('counter').textContent = 'Photo ' + (index + 1) + ' of ' + photos.length;
     $('caption').value = original.caption;
@@ -226,7 +232,7 @@
   function isDirty() {
     return $('caption').value.trim() !== original.caption.trim() ||
            $('year').value.trim() !== original.year.trim() ||
-           !!newAudio;
+           pending.length > 0;
   }
 
   function saveThen(nextIndex) {
@@ -243,13 +249,14 @@
     var caption = $('caption').value;
     var year = $('year').value;
 
-    var audioPromise = newAudio ? blobToBase64(newAudio.blob) : Promise.resolve(null);
-    audioPromise.then(function (b64) {
-      var audio = b64 ? { base64: b64, mimeType: newAudio.mimeType } : null;
-      return call('saveCaption', p.id, caption, year, audio);
+    var toSend = pending.slice();
+    Promise.all(toSend.map(function (a) { return blobToBase64(a.blob); })).then(function (list) {
+      var audios = list.map(function (b64, i) { return { base64: b64, mimeType: toSend[i].mimeType }; });
+      return call('saveCaption', p.id, caption, year, audios.length ? audios : null);
     }).then(function (res) {
       p.caption = caption.trim();
       p.year = year.trim();
+      p.audioCount = res.audioCount || 0;
       p.hasAudio = res.hasAudio;
       busy = false;
       $('nextBtn').disabled = false;
@@ -299,8 +306,7 @@
         var type = recorder.mimeType || mime || 'audio/mp4';
         var blob = new Blob(recChunks, { type: type });
         if (blob.size > 0) {
-          if (newAudio && newAudio.url) URL.revokeObjectURL(newAudio.url);
-          newAudio = { blob: blob, mimeType: type.split(';')[0], url: URL.createObjectURL(blob) };
+          pending.push({ blob: blob, mimeType: type.split(';')[0], url: URL.createObjectURL(blob) });
         }
         recorder = null;
         updateRecordingUi();
@@ -319,57 +325,73 @@
     if (recorder && recorder.state === 'recording') recorder.stop();
   }
 
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
   function updateRecordingUi() {
     var p = photos[index] || {};
-    var rec = $('recBtn'), play = $('playBtn'), status = $('recStatus');
+    var saved = p.audioCount || (p.hasAudio ? 1 : 0);
+    var rec = $('recBtn'), row = $('listenRow'), status = $('recStatus');
     if (recorder && recorder.state === 'recording') {
       var secs = Math.floor((Date.now() - recStart) / 1000);
       rec.textContent = '⏹ Stop';
       rec.classList.add('recording');
-      play.classList.add('hidden');
+      row.innerHTML = '';
       status.textContent = 'Recording… ' + Math.floor(secs / 60) + ':' + ('0' + (secs % 60)).slice(-2);
       return;
     }
     rec.classList.remove('recording');
-    if (newAudio) {
-      rec.textContent = '🎤 Record again';
-      play.classList.remove('hidden');
-      status.textContent = 'Recorded. It will be saved when you tap "Save".';
-    } else if (p.hasAudio) {
-      rec.textContent = '🎤 Record again';
-      play.classList.remove('hidden');
-      status.textContent = 'A recording is already saved for this photo.';
-    } else {
-      rec.textContent = '🎤 Record';
-      play.classList.add('hidden');
-      status.textContent = '';
-    }
+    rec.textContent = (saved + pending.length) ? '🎤 Record another' : '🎤 Record';
+
+    row.innerHTML = '';
+    for (var i = 0; i < saved; i++) addListenButton(row, 's' + i, '▶ Story ' + (i + 1));
+    for (var j = 0; j < pending.length; j++) addListenButton(row, 'p' + j, '▶ New ' + (j + 1));
+
+    var parts = [];
+    if (saved) parts.push(plural(saved, 'recording') + ' saved for this photo.');
+    if (pending.length) parts.push(plural(pending.length, 'new recording') + ' will be saved when you tap "Save".');
+    status.textContent = parts.join(' ');
   }
 
-  $('playBtn').addEventListener('click', function () {
-    var player = $('player');
-    if (!player.paused) { stopPlayback(); return; }
-    var p = photos[index];
-    if (newAudio) { startPlayback(newAudio.url); return; }
-    $('playBtn').textContent = 'Loading…';
-    call('getRecording', p.id).then(function (dataUrl) {
-      if (dataUrl) startPlayback(dataUrl);
-      else $('playBtn').textContent = '▶ Listen';
-    }).catch(function () { $('playBtn').textContent = '▶ Listen'; });
-  });
+  function addListenButton(row, key, label) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn-play' + (playingKey === key ? ' playing' : '');
+    b.textContent = playingKey === key ? '⏸ Stop' : label;
+    b.addEventListener('click', function () { togglePlay(key); });
+    row.appendChild(b);
+  }
 
-  function startPlayback(src) {
+  function togglePlay(key) {
+    if (playingKey === key) { stopPlayback(); return; }
+    stopPlayback();
+    if (key.charAt(0) === 'p') {
+      var a = pending[Number(key.slice(1))];
+      if (a) startPlayback(key, a.url);
+      return;
+    }
+    var p = photos[index];
+    var n = Number(key.slice(1));
+    $('recStatus').textContent = 'Loading story ' + (n + 1) + '…';
+    call('getRecording', p.id, n).then(function (dataUrl) {
+      if (photos[index] !== p) return;
+      if (dataUrl) startPlayback(key, dataUrl); else updateRecordingUi();
+    }).catch(function () { updateRecordingUi(); });
+  }
+
+  function startPlayback(key, src) {
     var player = $('player');
     player.src = src;
     player.onended = stopPlayback;
+    playingKey = key;
     player.play();
-    $('playBtn').textContent = '⏸ Stop listening';
+    updateRecordingUi();
   }
 
   function stopPlayback() {
     var player = $('player');
     if (!player.paused) player.pause();
-    $('playBtn').textContent = '▶ Listen';
+    playingKey = null;
+    if (photos.length) updateRecordingUi();
   }
 
   function blobToBase64(blob) {
