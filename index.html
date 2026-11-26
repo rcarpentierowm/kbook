@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Kristin's Book">
@@ -29,6 +29,21 @@
     box-shadow: 0 2px 8px rgba(0,0,0,.08);
     min-height: 240px; display: flex; align-items: center; justify-content: center;
   }
+  .photo-box img { cursor: zoom-in; }
+  .zoom-hint { text-align: center; color: #777; font-size: 17px; margin-top: 6px; }
+  .counter-btn { background: #fff; border: 2px solid #c9c1b3; color: #333; font-size: 19px; font-weight: 600; padding: 8px 14px; border-radius: 12px; }
+  .viewer { position: fixed; inset: 0; background: #000; z-index: 50; overflow: auto; -webkit-overflow-scrolling: touch;
+            display: flex; align-items: center; justify-content: center; touch-action: pinch-zoom pan-x pan-y; }
+  .viewer img { width: 100%; height: auto; display: block; }
+  .viewer-close { position: fixed; top: max(14px, env(safe-area-inset-top)); right: 14px; z-index: 51;
+                  background: #fff; color: #222; font-size: 22px; padding: 12px 18px; border-radius: 14px; }
+  .viewer-hint { position: fixed; bottom: max(18px, env(safe-area-inset-bottom)); left: 0; right: 0; text-align: center;
+                 color: #ddd; font-size: 18px; z-index: 51; pointer-events: none; }
+  .jump { background: #fff; border: 2px solid #c9c1b3; border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  .jump-row { display: flex; gap: 10px; margin-top: 8px; }
+  .jump-row input { flex: 1; min-width: 0; }
+  .jump .go { background: #4a3fa8; color: #fff; }
+  .jump .plain { background: #e4ddd0; color: #333; width: 100%; margin-top: 10px; }
   .photo-box img { max-width: 100%; max-height: 55vh; border-radius: 8px; display: block; }
   .loading-text { color: #777; font-size: 20px; text-align: center; padding: 40px 0; }
   label { display: block; font-weight: 600; margin: 18px 0 6px; font-size: 21px; }
@@ -76,14 +91,25 @@
 
   <div id="mainScreen" class="hidden">
     <div class="top">
-      <span id="counter">Photo 1 of 1</span>
+      <button id="counter" class="counter-btn" type="button">Photo 1 of 1 ▾</button>
       <span id="savedBadge" class="saved-badge hidden">✓ Saved</span>
+    </div>
+
+    <div id="jumpPanel" class="jump hidden">
+      <label for="jumpNum" style="margin-top:0">Go to photo number</label>
+      <div class="jump-row">
+        <input type="text" id="jumpNum" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 25">
+        <button id="jumpGo" class="go" type="button">Go</button>
+      </div>
+      <button id="jumpFirstEmpty" class="plain" type="button">First photo without a caption</button>
+      <button id="jumpCancel" class="plain" type="button">Cancel</button>
     </div>
 
     <div class="photo-box" id="photoBox">
       <div class="loading-text" id="photoLoading">Loading photo…</div>
       <img id="photo" class="hidden" alt="Photo of Kristin">
     </div>
+    <div class="zoom-hint">Tap the photo to make it bigger</div>
 
     <label for="year">About what year? <span class="hint">(a guess is fine)</span></label>
     <input type="text" id="year" class="year-input" placeholder="e.g. 1992" autocomplete="off">
@@ -116,6 +142,12 @@
   </div>
 
 </div>
+
+<div id="viewer" class="viewer hidden">
+  <img id="viewerImg" alt="Photo of Kristin, full size">
+</div>
+<button id="viewerClose" class="viewer-close hidden" type="button">✕ Close</button>
+<div id="viewerHint" class="viewer-hint hidden">Pinch with two fingers to zoom</div>
 
 <script>
   // ---------- state ----------
@@ -166,8 +198,10 @@
       return;
     }
     $('mainScreen').classList.remove('hidden');
-    var firstEmpty = photos.findIndex(function (p) { return !p.caption && !p.hasAudio; });
-    goTo(firstEmpty >= 0 ? firstEmpty : 0);
+    var lastId = null;
+    try { lastId = localStorage.getItem('kb_last_photo'); } catch (e) {}
+    var lastIdx = lastId ? photos.findIndex(function (p) { return p.id === lastId; }) : -1;
+    goTo(lastIdx >= 0 ? lastIdx : firstEmptyIndex());
   }).catch(function (err) {
     $('loadingScreen').innerHTML = 'Sorry, the photos could not load. Please try again in a minute.' +
       '<div style="font-size:14px;color:#999;margin-top:12px">' + String(err && err.message || err) + '</div>';
@@ -187,12 +221,14 @@
     $('mainScreen').classList.remove('hidden');
 
     index = Math.max(0, i);
+    try { localStorage.setItem('kb_last_photo', photos[index].id); } catch (e) {}
+    $('jumpPanel').classList.add('hidden');
     var p = photos[index];
     original = { caption: p.caption || '', year: String(p.year || '') };
     pending.forEach(function (a) { URL.revokeObjectURL(a.url); });
     pending = [];
 
-    $('counter').textContent = 'Photo ' + (index + 1) + ' of ' + photos.length;
+    $('counter').textContent = 'Photo ' + (index + 1) + ' of ' + photos.length + ' ▾';
     $('caption').value = original.caption;
     $('year').value = original.year;
     $('savedBadge').classList.toggle('hidden', !(p.caption || p.hasAudio));
@@ -393,6 +429,43 @@
     playingKey = null;
     if (photos.length) updateRecordingUi();
   }
+
+  // ---------- find a photo ----------
+  function firstEmptyIndex() {
+    var i = photos.findIndex(function (p) { return !p.caption && !p.hasAudio; });
+    return i >= 0 ? i : 0;
+  }
+  $('counter').addEventListener('click', function () {
+    var panel = $('jumpPanel');
+    panel.classList.toggle('hidden');
+    if (!panel.classList.contains('hidden')) { $('jumpNum').value = ''; $('jumpNum').focus(); }
+  });
+  $('jumpCancel').addEventListener('click', function () { $('jumpPanel').classList.add('hidden'); });
+  function jumpTo() {
+    var n = parseInt($('jumpNum').value, 10);
+    if (!n || n < 1 || n > photos.length) {
+      showMessage('Please type a number from 1 to ' + photos.length + '.', true);
+      return;
+    }
+    saveThen(n - 1);
+  }
+  $('jumpGo').addEventListener('click', jumpTo);
+  $('jumpNum').addEventListener('keydown', function (e) { if (e.key === 'Enter') jumpTo(); });
+  $('jumpFirstEmpty').addEventListener('click', function () { saveThen(firstEmptyIndex()); });
+
+  // ---------- full-screen photo ----------
+  function openViewer() {
+    if (!$('photo').src) return;
+    $('viewerImg').src = $('photo').src;
+    ['viewer', 'viewerClose', 'viewerHint'].forEach(function (id) { $(id).classList.remove('hidden'); });
+    setTimeout(function () { $('viewerHint').classList.add('hidden'); }, 3000);
+  }
+  function closeViewer() {
+    ['viewer', 'viewerClose', 'viewerHint'].forEach(function (id) { $(id).classList.add('hidden'); });
+    $('viewerImg').removeAttribute('src');
+  }
+  $('photo').addEventListener('click', openViewer);
+  $('viewerClose').addEventListener('click', closeViewer);
 
   function blobToBase64(blob) {
     return new Promise(function (resolve, reject) {
